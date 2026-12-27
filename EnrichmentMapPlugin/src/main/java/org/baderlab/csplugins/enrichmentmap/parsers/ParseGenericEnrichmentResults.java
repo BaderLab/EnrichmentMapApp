@@ -3,6 +3,7 @@ package org.baderlab.csplugins.enrichmentmap.parsers;
 import java.io.IOException;
 import java.util.Map;
 
+import org.apache.commons.lang3.StringUtils;
 import org.baderlab.csplugins.enrichmentmap.model.EMDataSet;
 import org.baderlab.csplugins.enrichmentmap.model.EnrichmentMap;
 import org.baderlab.csplugins.enrichmentmap.model.EnrichmentResult;
@@ -36,7 +37,10 @@ public class ParseGenericEnrichmentResults extends AbstractTask {
 		try(lines) {
 			parse(lines);
 		} catch(Exception e) {
-			throw new IOException("Could not parse line " + lines.getLineNumber() + " of enrichment file '" + fileName +  "'", e);
+			String message = "Could not parse line " + lines.getLineNumber() + " of enrichment file '" + fileName + "'";
+			if(e instanceof IllegalArgumentException) // the message explains what is wrong with the line
+				message += ". " + e.getMessage();
+			throw new IOException(message, e);
 		} finally {
 			taskMonitor.setProgress(1.0);
 		}
@@ -77,6 +81,10 @@ public class ParseGenericEnrichmentResults extends AbstractTask {
 				continue;
 			
 			String[] tokens = line.split("\t");
+			if(tokens.length < 3) {
+				throw new IllegalArgumentException("There must be at least 3 columns separated by tabs (gene set ID, description, p-value), but " 
+						+ tokens.length + (tokens.length == 1 ? " was" : " were") + " found.");
+			}
 
 			double pvalue = 1.0;
 			double FDRqvalue = 1.0;
@@ -92,13 +100,13 @@ public class ParseGenericEnrichmentResults extends AbstractTask {
 				gs_size = genesets.get(name).getGenes().size();
 			} 
 			if(!Strings.isNullOrEmpty(tokens[2])) {
-				pvalue = Double.parseDouble(tokens[2]);
+				pvalue = parseDouble(tokens, 2, "p-value");
 			}
 			
 			// if (length < 3) not enough data in the file!! The fourth column is the FDR q-value.
 			if(tokens.length > 3) { 
 				if(!Strings.isNullOrEmpty(tokens[3])) {
-					FDRqvalue = Double.parseDouble(tokens[3]);
+					FDRqvalue = parseDouble(tokens, 3, "FDR q-value");
 					FDR = true;
 				}
 				
@@ -118,7 +126,7 @@ public class ParseGenericEnrichmentResults extends AbstractTask {
 								//try and see if the user has specified the phenotype as a number
 								NES = Double.parseDouble(tokens[4]);
 							} catch(NumberFormatException nfe) {
-								throw new IllegalArgumentException(tokens[4] + " is not a valid phenotype. Phenotype specified in generic enrichment results file must have the same phenotype as specified in advanced options or must be a positive or negative number.");
+								throw new IllegalArgumentException(StringUtils.abbreviate(tokens[4], 50) + " is not a valid phenotype. Phenotype specified in generic enrichment results file must have the same phenotype as specified in advanced options or must be a positive or negative number.");
 							}
 						}
 					}
@@ -139,7 +147,7 @@ public class ParseGenericEnrichmentResults extends AbstractTask {
 						
 						//All subsequent fields in the list are the genes associated with this geneset.
 						for(String token : gene_tokens) {
-							Integer hash = map.addGene(token);
+							Integer hash = map.addGene(token.trim());
 							if(hash != null)
 								builder.add(hash);
 						}
@@ -173,6 +181,15 @@ public class ParseGenericEnrichmentResults extends AbstractTask {
 			dataset.getMap().getParams().setFDR(FDR);
 		if(hasPosOneNES && hasNegOneNES && !hasOtherNES)
 			dataset.setIsTwoPhenotypeGeneric(true);
+	}
+	
+	private static double parseDouble(String[] tokens, int column, String description) {
+		try {
+			return Double.parseDouble(tokens[column]);
+		} catch(NumberFormatException e) {
+			throw new IllegalArgumentException("Column " + (column + 1) + " must be the " + description + ", but it contains '" 
+					+ StringUtils.abbreviate(tokens[column], 50) + "'.", e);
+		}
 	}
 
 }

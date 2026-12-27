@@ -1,8 +1,13 @@
 package org.baderlab.csplugins.enrichmentmap.parsers;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Map;
 
 import org.baderlab.csplugins.enrichmentmap.TestUtils;
@@ -13,6 +18,7 @@ import org.baderlab.csplugins.enrichmentmap.model.EnrichmentMap;
 import org.baderlab.csplugins.enrichmentmap.model.EnrichmentMapParameters;
 import org.baderlab.csplugins.enrichmentmap.model.EnrichmentResult;
 import org.baderlab.csplugins.enrichmentmap.model.GSEAResult;
+import org.baderlab.csplugins.enrichmentmap.model.GeneSet;
 import org.baderlab.csplugins.enrichmentmap.model.GenericResult;
 import org.baderlab.csplugins.enrichmentmap.model.LegacySupport;
 import org.baderlab.csplugins.enrichmentmap.model.Transform;
@@ -20,13 +26,17 @@ import org.baderlab.csplugins.enrichmentmap.parsers.ParseGSEAEnrichmentResults.P
 import org.cytoscape.service.util.CyServiceRegistrar;
 import org.cytoscape.work.TaskMonitor;
 import org.jukito.JukitoRunner;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 
 import com.google.inject.Provider;
 
 @RunWith(JukitoRunner.class)
 public class FileReaderTest {
+
+	@Rule public TemporaryFolder tempFolder = new TemporaryFolder();
 
 	private CyServiceRegistrar serviceRegistrar = TestUtils.mockServiceRegistrar();
 	private TaskMonitor taskMonitor = mock(TaskMonitor.class);
@@ -514,4 +524,72 @@ public class FileReaderTest {
         
 
     }
+
+	@Test
+	public void testGenericFileReader_spacesInGeneList(Provider<EnrichmentMapParameters> empFactory) throws Exception {
+		EMDataSet dataset = readGenericFile(empFactory,
+				"SET1\tdesc\t0.01\t0.02\t1\tTP53, BRCA1, EGFR",
+				"SET2\tdesc\t0.01\t0.02\t1\tBRCA1,TP53");
+		
+		assertEquals(3, dataset.getMap().getNumberOfGenes());
+		Map<String,GeneSet> geneSets = dataset.getSetOfGeneSets().getGeneSets();
+		assertTrue(geneSets.get("SET1").getGenes().containsAll(geneSets.get("SET2").getGenes()));
+	}
+	
+	@Test
+	public void testGenericFileReader_errorMessages(Provider<EnrichmentMapParameters> empFactory) throws Exception {
+		// The description column is missing, so the genes are where the FDR should be
+		assertGenericFileError(empFactory, "SET1\t0.01\t0.02\tOAS3,TIRAP,CD74",
+				"Column 4 must be the FDR q-value, but it contains 'OAS3,TIRAP,CD74'.");
+		assertGenericFileError(empFactory, "SET1\tdesc\tNA\t0.02",
+				"Column 3 must be the p-value, but it contains 'NA'.");
+		assertGenericFileError(empFactory, "SET1,desc,0.01,0.02",
+				"There must be at least 3 columns separated by tabs (gene set ID, description, p-value), but 1 was found.");
+		assertGenericFileError(empFactory, "SET1\tdesc\t0.01\t0.02\tTP53,BRCA1", "TP53,BRCA1 is not a valid phenotype.");
+	}
+	
+	@Test
+	public void testGSEAFileReader_errorMessages(Provider<EnrichmentMapParameters> empFactory) throws Exception {
+		File file = createEnrichmentFile("SET1\tdesc\t10");
+		EMDataSet dataset = createDataSet(empFactory, file);
+		ParseGSEAEnrichmentResults task = new ParseGSEAEnrichmentResults(dataset, ParseGSEAEnrichmentStrategy.FAIL_IMMEDIATELY);
+		try {
+			task.run(taskMonitor);
+			fail("Expected an exception");
+		} catch(IOException e) {
+			assertEquals("Error parsing line 2 of file: '" + file.getPath() + "'. "
+					+ "GSEA files must have at least 10 columns separated by tabs, but 3 were found.", e.getMessage());
+		}
+	}
+	
+	private void assertGenericFileError(Provider<EnrichmentMapParameters> empFactory, String line, String reason) throws Exception {
+		try {
+			readGenericFile(empFactory, line);
+			fail("Expected an exception");
+		} catch(IOException e) {
+			assertTrue(e.getMessage(), e.getMessage().startsWith("Could not parse line 2 of enrichment file"));
+			assertTrue(e.getMessage(), e.getMessage().contains(reason));
+		}
+	}
+	
+	private EMDataSet readGenericFile(Provider<EnrichmentMapParameters> empFactory, String... lines) throws Exception {
+		EMDataSet dataset = createDataSet(empFactory, createEnrichmentFile(lines));
+		new ParseGenericEnrichmentResults(dataset).run(taskMonitor);
+		return dataset;
+	}
+	
+	private File createEnrichmentFile(String... lines) throws IOException {
+		File file = tempFolder.newFile();
+		Files.write(file.toPath(), ("header\n" + String.join("\n", lines) + "\n").getBytes());
+		return file;
+	}
+	
+	private EMDataSet createDataSet(Provider<EnrichmentMapParameters> empFactory, File enrichmentFile) {
+		EnrichmentMapParameters params = empFactory.get();
+		DataSetFiles files = params.getFiles().get(LegacySupport.DATASET1);
+		files.setEnrichmentFileName1(enrichmentFile.getPath());
+		EnrichmentMap map = new EnrichmentMap(params.getCreationParameters(), serviceRegistrar);
+		Method method = EnrichmentMapParameters.stringToMethod(params.getMethod());
+		return map.createDataSet(LegacySupport.DATASET1, method, files);
+	}
 }
