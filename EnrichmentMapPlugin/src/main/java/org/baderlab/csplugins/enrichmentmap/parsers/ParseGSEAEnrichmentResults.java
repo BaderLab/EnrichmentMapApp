@@ -54,7 +54,7 @@ public class ParseGSEAEnrichmentResults extends AbstractTask {
 			try(lines) {
 				parse(lines);
 			} catch(IOException | UncheckedIOException e) {
-				throw new IOException("Error parsing line " + lines.getLineNumber() + " of file: '" + fileName + "'", e);
+				throw new IOException("Error parsing line " + lines.getLineNumber() + " of file: '" + fileName + "'. " + e.getMessage(), e);
 			}
 		}
 	}
@@ -67,7 +67,14 @@ public class ParseGSEAEnrichmentResults extends AbstractTask {
 		
 		while(lines.hasMoreLines()) {
 			String line = lines.nextLine();
+			if(line.isBlank())
+				continue;
+			
 			String[] tokens = line.split("\t");
+			if(tokens.length < 10) {
+				throw new IOException("GSEA files must have at least 10 columns separated by tabs, but " 
+						+ tokens.length + (tokens.length == 1 ? " was" : " were") + " found.");
+			}
 			
 			int size = 0;
 			double ES = 0.0;
